@@ -1,26 +1,33 @@
 # =============================================================================
-# WHOISDIG — Docker Compose (Local Development)
+# WHOISDIG — Docker Compose (local development and single-VPS production)
 # =============================================================================
 # Usage:
-#   docker compose up --build        → Build & start
-#   docker compose up -d             → Start in background
+#   docker compose up -d --build     → Build & start in the background
+#   docker compose logs -f           → Follow logs
 #   docker compose down              → Stop & remove container
-#   docker compose down -v           → Stop & remove container + volumes
+#
+# The port is bound to 127.0.0.1 only: on a VPS, put nginx (or Caddy) in front
+# and let it terminate TLS. See docs/DEPLOYMENT.md.
+# Override settings in a .env file next to this one (see .env.example).
 # =============================================================================
 
 services:
   whoisdig:
     build: .
+    image: whoisdig:latest
     container_name: whoisdig
     ports:
-      - "8080:8080"
+      - "127.0.0.1:${WHOISDIG_HOST_PORT:-8080}:8080"
     volumes:
-      # Persist cache & logs across restarts (local dev only)
+      # Persist cache & logs across restarts
       - whoisdig-cache:/app/storage/cache
       - whoisdig-logs:/app/storage/logs
     environment:
       - PORT=8080
-      - WHOISDIG_CORS_ORIGIN=*
+      - WHOISDIG_CORS_ORIGIN=${WHOISDIG_CORS_ORIGIN:-*}
+      - WHOISDIG_TRUSTED_PROXY_HEADER=${WHOISDIG_TRUSTED_PROXY_HEADER:-}
+      - WHOISDIG_RATE_LIMIT=${WHOISDIG_RATE_LIMIT:-300}
+      - WHOISDIG_MAX_BULK=${WHOISDIG_MAX_BULK:-100}
     restart: unless-stopped
 
 volumes:

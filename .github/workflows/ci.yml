@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Lint and test (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.1', '8.2', '8.3', '8.4']
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, intl, mbstring
+          coverage: none
+
+      - name: Lint PHP files
+        run: find config public src tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Run test suite
+        run: php tests/run_tests.php
+
+  docker:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t whoisdig:ci .
+
+      - name: Smoke test
+        run: |
+          docker run -d --name whoisdig -p 8080:8080 whoisdig:ci
+          for i in $(seq 1 20); do
+            curl -fsS -o /dev/null http://127.0.0.1:8080/ && break
+            sleep 1
+          done
+          curl -fsS -o /dev/null -w "index: %{http_code}\n" http://127.0.0.1:8080/
+          curl -fsS "http://127.0.0.1:8080/api.php?action=whois-single&domain=not-a-domain" | grep -q '"success":false'

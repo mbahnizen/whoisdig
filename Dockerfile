@@ -1,9 +1,9 @@
 # =============================================================================
 # WHOISDIG — Dockerfile
-# Optimized for Google Cloud Run (also works on any Docker host)
+# Runs on any Docker host: a VPS behind nginx/Cloudflare, Render, Cloud Run, etc.
 # =============================================================================
 
-FROM php:8.2-apache AS production
+FROM php:8.3-apache AS production
 
 # ── System dependencies & PHP extensions ─────────────────────────────────────
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -18,8 +18,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
+# ── PHP production settings ──────────────────────────────────────────────────
+RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+    && printf 'expose_php = Off\nmemory_limit = 256M\nmax_execution_time = 300\n' \
+        > "$PHP_INI_DIR/conf.d/zz-whoisdig.ini"
+
 # ── Apache configuration ─────────────────────────────────────────────────────
-RUN a2enmod rewrite headers
+RUN a2enmod rewrite headers \
+    && sed -ri -e 's/^ServerTokens .*/ServerTokens Prod/' -e 's/^ServerSignature .*/ServerSignature Off/' \
+        /etc/apache2/conf-available/security.conf
 
 # Set document root to public/
 ENV APACHE_DOCUMENT_ROOT=/app/public
@@ -41,11 +48,11 @@ RUN mkdir -p /app/storage/cache /app/storage/logs /app/storage/uploads \
     && chown -R www-data:www-data /app/storage \
     && chmod -R 755 /app/storage
 
-# ── Entrypoint (handles Cloud Run PORT injection) ────────────────────────────
+# ── Entrypoint (reads $PORT at runtime) ──────────────────────────────────────
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
-# ── Cloud Run default port ───────────────────────────────────────────────────
+# ── Default port ─────────────────────────────────────────────────────────────
 ENV PORT=8080
 EXPOSE 8080
 

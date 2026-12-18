@@ -5,6 +5,36 @@ All notable changes to WHOISDIG are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] — 2026-12-18
+
+### Security
+- Strict validation of every lookup target (`TargetValidator`): only valid hostnames or IP addresses reach WHOIS sockets, RDAP URLs or DNS queries. Blocks CRLF injection into port 43 queries and RDAP path tampering.
+- Frontend `escapeHtml()` now escapes quotes, closing an attribute-injection XSS through values such as registrar names or the queried domain.
+- SSRF guard: WHOIS referral servers and RDAP hosts must resolve to public IPs; WHOIS sockets connect to the vetted IP; RDAP requests (and redirects) are limited to HTTP(S).
+- Rate limiting now charges one unit per domain for bulk, DNS bulk and TLD checks, and can read the real client IP from a trusted proxy header (`WHOISDIG_TRUSTED_PROXY_HEADER`).
+- TLD availability check validates the base name and every requested suffix.
+- Log lines strip control characters; lookup exceptions are no longer returned to clients.
+- Security headers on the page and API; Apache/PHP version banners disabled in the image.
+
+### Changed
+- Docker image moved to PHP 8.3 with the production `php.ini`.
+- `docker-compose.yml` binds to `127.0.0.1` and reads settings from `.env` (see `.env.example`).
+- Limits are configurable: `WHOISDIG_RATE_LIMIT` (default 300/hour), `WHOISDIG_RATE_WINDOW`, `WHOISDIG_MAX_BULK` (default 100).
+- Failed lookups are cached for 60 seconds instead of an hour.
+- Pasted URLs (`https://example.com/path`), ports and trailing dots are accepted and normalized.
+- All API and UI text is in English.
+- Deployment docs rewritten (`docs/DEPLOYMENT.md`): VPS + nginx + Cloudflare as the primary target, Render and Cloud Run as alternatives.
+
+### Fixed
+- WHOIS referral parser no longer reads `https://...` referral values as a host named `https`.
+- RDAP client rejects non-JSON success responses.
+- Test suite is fully offline (mocked IANA resolver); stale negative-cache and live DNS assertions corrected.
+
+### Removed
+- Cloud Run deploy workflow and Firebase Hosting config (the GCP project is no longer active). Replaced by a CI workflow that lints, tests on PHP 8.1–8.4 and smoke-tests the Docker image.
+
+---
+
 ## [2.1.0] — 2026-04-18
 
 ### Added
