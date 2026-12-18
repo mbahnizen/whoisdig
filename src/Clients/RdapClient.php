@@ -3,6 +3,7 @@ namespace WhoisDig\Clients;
 
 use WhoisDig\Utils\CircuitBreaker;
 use WhoisDig\Utils\Metrics;
+use WhoisDig\Utils\TargetValidator;
 
 class RdapClient
 {
@@ -27,7 +28,17 @@ class RdapClient
 
         // If it's the raw rdap.org, we trust it, else check circuit breaker
         $host = parse_url($rdapServer, PHP_URL_HOST);
-        if ($host && !$this->circuitBreaker->isAvailable($host)) {
+        if (!$host) {
+            throw new \Exception("RdapClient received a URL without a host.");
+        }
+
+        // SSRF guard: RDAP base URLs can come from WHOIS referral lines, so never
+        // let them point at private, loopback or link-local addresses.
+        if (empty(TargetValidator::resolvePublicIps($host))) {
+            throw new \Exception("RDAP server $host does not resolve to a public address.");
+        }
+
+        if (!$this->circuitBreaker->isAvailable($host)) {
             throw new \Exception("RDAP server $host is temporarily blacklisted.");
         }
 
@@ -39,6 +50,7 @@ class RdapClient
         // BUG-5 FIX: Use regex to strip any existing entity type segment, then append the correct one.
         // This prevents double /domain or /ip when base URL has an unexpected structure.
         $base = preg_replace('#/(domain|ip)$#', '', $base);
+        // $domain is already validated (hostname or IP literal), so it is safe in a path.
         $url = $base . '/' . $entityType . '/' . $domain;
         
         $start = microtime(true);
@@ -54,6 +66,14 @@ class RdapClient
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
         curl_setopt($ch, CURLOPT_MAXREDIRS, 3);
         curl_setopt($ch, CURLOPT_TIMEOUT, 3); // Fast timeout for quick fallback
+        // Only HTTP(S), including on redirects
+        if (defined('CURLOPT_PROTOCOLS_STR')) {
+            curl_setopt($ch, CURLOPT_PROTOCOLS_STR, 'http,https');
+            curl_setopt($ch, CURLOPT_REDIR_PROTOCOLS_STR, 'http,https');
+        } else {
+            curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+            curl_setopt($ch, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+        }
         
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -62,18 +82,22 @@ class RdapClient
         $duration = round((microtime(true) - $start) * 1000);
 
         if ($httpCode >= 200 && $httpCode < 300) {
-            if ($host) $this->circuitBreaker->recordSuccess($host);
+            $this->circuitBreaker->recordSuccess($host);
             Metrics::record('rdap_success', $url, $duration);
-            return json_decode($response, true);
+            $decoded = json_decode($response, true);
+            if (!is_array($decoded)) {
+                throw new \Exception("RDAP Error: invalid JSON from $host");
+            }
+            return $decoded;
         }
 
         if ($httpCode === 404) {
-            if ($host) $this->circuitBreaker->recordSuccess($host); // Server is fine, just unregistered domain
+            $this->circuitBreaker->recordSuccess($host); // Server is fine, just unregistered domain
             Metrics::record('rdap_not_found', $url, $duration);
             return ['errorCode' => 404, 'title' => 'Not Found', 'events' => []];
         }
 
-        if ($host) $this->circuitBreaker->recordFailure($host);
+        $this->circuitBreaker->recordFailure($host);
         Metrics::record('rdap_failure', "URL: $url | Code: $httpCode | Err: $error", $duration);
         throw new \Exception("RDAP Error: HTTP $httpCode");
     }

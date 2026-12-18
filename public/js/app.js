@@ -153,6 +153,9 @@ function clearInput() {
 // ===========================
 // PROCESSING ENGINE (Progressive)
 // ===========================
+// Matches the server's default WHOISDIG_MAX_BULK and keeps a single run inside the rate limit.
+const MAX_TARGETS = 100;
+
 async function processDomains() {
     if (isProcessing) return;
     const data = updateCount();
@@ -164,7 +167,7 @@ async function processDomains() {
         targets = data.all;
     }
 
-    targets = targets.slice(0, 500);
+    targets = targets.slice(0, MAX_TARGETS);
     if (targets.length === 0) return;
 
     // UI: start
@@ -945,11 +948,17 @@ function formatDate(dateStr) {
     return dateStr.split('T')[0];
 }
 
+// Escapes text for both element content and quoted attribute values.
+// (textContent -> innerHTML alone does not escape quotes, which allowed
+// attribute injection through values such as registrar names.)
 function escapeHtml(str) {
-    if (!str) return '';
-    const d = document.createElement('div');
-    d.textContent = str;
-    return d.innerHTML;
+    if (str === null || str === undefined || str === '') return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 function copyText(text) {

@@ -101,13 +101,23 @@ class MockRdapClient extends \WhoisDig\Clients\RdapClient {
     }
 }
 
+/**
+ * Offline IANA resolver so the suite never depends on whois.iana.org or
+ * data.iana.org being reachable (CI runners, restricted networks).
+ */
+class MockIanaResolver extends \WhoisDig\Resolvers\IanaResolver {
+    public $rdapServer = 'https://rdap.registry.test/';
+    public $whoisServer = 'whois.registry.test';
+
+    public function getWhoisServer($tld) { return $this->whoisServer; }
+    public function getRdapServer($tld) { return $this->rdapServer; }
+}
+
 // To allow injecting mocks into WhoisService easily
-function createTestWhoisService($mockWhois = null, $mockRdap = null) {
+function createTestWhoisService($mockWhois = null, $mockRdap = null, $iana = null) {
     $cache = new \WhoisDig\Utils\Cache();
-    $iana = new \WhoisDig\Resolvers\IanaResolver($cache);
-    
-    // We can't easily mock IanaResolver internal stream without complex stream wrappers,
-    // but we can mock the clients injected into WhoisService.
+    $iana = $iana ?: new MockIanaResolver($cache);
+
     $whoisClient = $mockWhois ?: new MockWhoisClient();
     $rdapClient = $mockRdap ?: new MockRdapClient();
     
