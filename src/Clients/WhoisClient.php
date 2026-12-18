@@ -3,6 +3,8 @@ namespace WhoisDig\Clients;
 
 use WhoisDig\Utils\CircuitBreaker;
 use WhoisDig\Utils\Metrics;
+use WhoisDig\Utils\TargetValidator;
+use WhoisDig\Resolvers\IanaResolver;
 
 class WhoisClient
 {
@@ -56,15 +58,28 @@ class WhoisClient
 
     private function execute($domain, $server, $timeout)
     {
+        // SSRF guard: WHOIS servers come from IANA and from referral lines inside
+        // WHOIS responses. Only hostnames that resolve to public addresses are
+        // contacted, and the socket connects to the vetted IP (no DNS rebinding).
+        if (!IanaResolver::isWhoisHost($server)) {
+            throw new \Exception("Refusing to query invalid WHOIS server name.");
+        }
+        $ips = TargetValidator::resolvePublicIps($server);
+        if (empty($ips)) {
+            throw new \Exception("WHOIS server $server does not resolve to a public address.");
+        }
+        $address = strpos($ips[0], ':') !== false ? '[' . $ips[0] . ']' : $ips[0];
+
         $start = microtime(true);
-        $fp = @fsockopen($server, 43, $errno, $errstr, $timeout);
+        $fp = @fsockopen($address, 43, $errno, $errstr, $timeout);
         
         if (!$fp) {
             throw new \Exception("Connection refused or timeout to $server: $errstr");
         }
 
         stream_set_timeout($fp, $timeout);
-        fwrite($fp, $domain . "\r\n");
+        // Defense in depth: the query must be a single line.
+        fwrite($fp, preg_replace('/[\r\n]+/', '', $domain) . "\r\n");
 
         $response = '';
         while (!feof($fp)) {

@@ -1,5 +1,10 @@
+<?php
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header('Referrer-Policy: strict-origin-when-cross-origin');
+?>
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 
 <head>
     <meta charset="UTF-8">
@@ -220,12 +225,7 @@
         <footer class="text-center mt-16 pt-6 border-t border-white/5">
             <div class="text-slate-600 text-xs space-y-1">
                 <p>&copy; <span id="year"></span> Developed by <span class="text-slate-400 font-semibold">@mbahnizen</span></p>
-                <p class="flex items-center justify-center gap-1 opacity-70">
-                    Co-piloted by
-                    <span class="bg-gradient-to-r from-blue-400 via-indigo-400 to-purple-400 text-transparent bg-clip-text font-bold flex items-center gap-0.5">
-                        <i class="ph-fill ph-sparkle text-indigo-400 text-[10px]"></i> Gemini
-                    </span>
-                </p>
+                <p class="opacity-70"><a href="https://github.com/mbahnizen/whoisdig" target="_blank" rel="noopener noreferrer" class="hover:text-slate-400 transition-colors">Source on GitHub</a></p>
             </div>
         </footer>
     </div>

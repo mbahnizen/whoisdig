@@ -3,10 +3,10 @@ set -e
 
 # =============================================================================
 # WHOISDIG — Docker Entrypoint
-# Configures Apache port at runtime for Cloud Run compatibility
+# Configures the Apache port at runtime (hosts such as Render inject $PORT)
 # =============================================================================
 
-# Cloud Run injects PORT env var — default to 8080
+# Default to 8080 when the host does not inject PORT
 PORT="${PORT:-8080}"
 
 # ── Configure Apache to listen on the correct port ───────────────────────────

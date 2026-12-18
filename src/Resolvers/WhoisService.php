@@ -4,6 +4,7 @@ namespace WhoisDig\Resolvers;
 use WhoisDig\Utils\Cache;
 use WhoisDig\Utils\Metrics;
 use WhoisDig\Utils\TldResolver;
+use WhoisDig\Utils\TargetValidator;
 use WhoisDig\Clients\WhoisClient;
 use WhoisDig\Clients\RdapClient;
 use WhoisDig\Clients\GeoIpClient;
@@ -30,8 +31,19 @@ class WhoisService
 
     public function lookup($domain, $skipCache = false)
     {
-        $originalDomain = trim(strtolower($domain));
-        $isIP = filter_var($originalDomain, FILTER_VALIDATE_IP);
+        // Strict validation: only well-formed hostnames and IP addresses may reach
+        // WHOIS sockets, RDAP URLs or DNS queries.
+        $target = TargetValidator::parse($domain);
+        if ($target === null) {
+            return [
+                'success' => false,
+                'error' => 'Invalid input. Enter a domain name (example.com) or an IP address.',
+                'domain' => is_string($domain) ? mb_substr(trim($domain), 0, 253) : '',
+            ];
+        }
+
+        $originalDomain = $target['display'];
+        $isIP = $target['type'] === 'ip';
 
         if ($isIP) {
             $punycodeDomain = $originalDomain;
@@ -39,21 +51,7 @@ class WhoisService
             $tld = null;
             $cacheKey = 'ip_' . md5($originalDomain);
         } else {
-            // 1. IDN -> Punycode Handling
-            $punycodeDomain = $originalDomain;
-            if (mb_detect_encoding($originalDomain, 'ASCII', true) === false) {
-                if (function_exists('idn_to_ascii')) {
-                    // Ensure proper UTS46 compatibility if available
-                    $punycodeDomain = defined('INTL_IDNA_VARIANT_UTS46') 
-                        ? idn_to_ascii($originalDomain, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46)
-                        : idn_to_ascii($originalDomain);
-                    if ($punycodeDomain === false) {
-                        throw new \Exception("Invalid IDN format.");
-                    }
-                } else {
-                    throw new \Exception("PHP 'intl' extension is required for IDN (Internationalized Domain Names).");
-                }
-            }
+            $punycodeDomain = $target['ascii'];
 
             // Accurate TLD via Public Suffix List (e.g. my.id, co.uk)
             $effectiveTld = TldResolver::resolve($punycodeDomain);
@@ -61,9 +59,15 @@ class WhoisService
             $cacheKey = 'domain_' . md5($punycodeDomain);
         }
 
+        $run = function () use ($isIP, $originalDomain, $punycodeDomain, $tld, $effectiveTld) {
+            return $isIP
+                ? $this->executeIpLookupFlow($originalDomain)
+                : $this->executeLookupFlow($punycodeDomain, $tld, $originalDomain, $effectiveTld);
+        };
+
         if ($skipCache) {
-            $result = $isIP ? $this->executeIpLookupFlow($originalDomain) : $this->executeLookupFlow($punycodeDomain, $tld, $originalDomain, $effectiveTld);
-            
+            $result = $run();
+
             // Overwrite old cache with fresh data so all subsequent lookups
             // (from any user/browser) see the updated result.
             if ($result['success']) {
@@ -72,14 +76,32 @@ class WhoisService
                 // Fresh lookup failed — delete stale cache to prevent serving outdated data
                 $this->cache->delete($cacheKey);
             }
-            
+
             return $result;
         }
 
-        // Cache-ignorant callback: just returns data, Cache handles storage.
-        return $this->cache->get($cacheKey, function() use ($punycodeDomain, $tld, $effectiveTld, $originalDomain, $isIP) {
-            return $isIP ? $this->executeIpLookupFlow($originalDomain) : $this->executeLookupFlow($punycodeDomain, $tld, $originalDomain, $effectiveTld);
-        }, 3600, 300);
+        // Only successful results are cached for the full TTL. A failed lookup
+        // (timeout, upstream outage) is returned to the caller but stored as a
+        // short negative entry, so a transient failure is not served for an hour.
+        $failure = null;
+        $result = $this->cache->get($cacheKey, function () use ($run, &$failure) {
+            $result = $run();
+            if (empty($result['success'])) {
+                $failure = $result;
+                return null;
+            }
+            return $result;
+        }, 3600, 60);
+
+        if ($result !== null) {
+            return $result;
+        }
+
+        return $failure ?: [
+            'success' => false,
+            'error' => 'Lookup failed recently. Please try again in a minute.',
+            'domain' => $originalDomain,
+        ];
     }
 
     private function executeIpLookupFlow($ip)

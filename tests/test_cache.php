@@ -119,15 +119,9 @@ test("Negative Caching", function() use ($cache) {
     assertEquals(null, $res1);
     assertEquals(1, $callCount);
 
-    // Second call: Should hit negative cache and throw/return null immediately without callback
-    try {
-        $res2 = $cache->get($key, $callback, 60, 300);
-        // Depending on service layer, Cache throws Exception or service catches it.
-        // Wait, Cache::processPayload throws Exception on negative hit.
-    } catch (\Exception $e) {
-        $res2 = 'caught_negative';
-    }
-    
-    assertEquals('caught_negative', $res2);
+    // Second call: negative cache hit returns null without running the callback
+    $res2 = $cache->get($key, $callback, 60, 300);
+
+    assertEquals(null, $res2);
     assertEquals(1, $callCount, "Callback must NOT be called on negative cache hit");
 });

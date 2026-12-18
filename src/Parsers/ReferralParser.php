@@ -12,39 +12,36 @@ class ReferralParser
      */
     public static function extractServer($raw)
     {
-        // Traditional WHOIS referral patterns (return hostname only)
-        $whoisPatterns = [
-            '/Whois Server:\s*(?:whois:\/\/)?([a-z0-9\-\.]+)/i',
-            '/ReferralServer:\s*(?:whois:\/\/)?([a-z0-9\-\.:]+)/i',
-            '/Registrar WHOIS Server:\s*(?:whois:\/\/)?([a-z0-9\-\.]+)/i',
-            '/refer:\s*(?:whois:\/\/)?([a-z0-9\-\.]+)/i'
-        ];
-
-        foreach ($whoisPatterns as $pattern) {
-            if (preg_match($pattern, $raw, $matches)) {
-                $server = trim($matches[1]);
-                if (!empty($server)) {
-                    // If it looks like an HTTP URL was captured, extract and return full URL
-                    if (str_starts_with($server, 'http')) {
-                        return $server;
-                    }
-                    return $server;
-                }
-            }
-        }
-
-        // RDAP URL referral patterns (return full URL for RDAP processing)
+        // RDAP URL referrals first, so an "https://..." value is never mistaken
+        // for a hostname called "https".
         $rdapPatterns = [
-            '/Whois Server:\s*(https?:\/\/[^\s]+)/i',
-            '/ReferralServer:\s*(https?:\/\/[^\s]+)/i',
-            '/Registrar WHOIS Server:\s*(https?:\/\/[^\s]+)/i',
+            '/Whois Server:[ \t]*(https?:\/\/[^\s]+)/i',
+            '/ReferralServer:[ \t]*(https?:\/\/[^\s]+)/i',
+            '/Registrar WHOIS Server:[ \t]*(https?:\/\/[^\s]+)/i',
         ];
 
         foreach ($rdapPatterns as $pattern) {
             if (preg_match($pattern, $raw, $matches)) {
                 $url = trim($matches[1]);
-                if (!empty($url) && filter_var($url, FILTER_VALIDATE_URL)) {
+                if (filter_var($url, FILTER_VALIDATE_URL)) {
                     return $url;
+                }
+            }
+        }
+
+        // Traditional WHOIS referral patterns (hostname only, port suffix dropped)
+        $whoisPatterns = [
+            '/Registrar WHOIS Server:[ \t]*(?:whois:\/\/)?([a-z0-9][a-z0-9\-\.]*[a-z0-9])/i',
+            '/Whois Server:[ \t]*(?:whois:\/\/)?([a-z0-9][a-z0-9\-\.]*[a-z0-9])/i',
+            '/ReferralServer:[ \t]*(?:r?whois:\/\/)?([a-z0-9][a-z0-9\-\.]*[a-z0-9])/i',
+            '/^refer:[ \t]*(?:whois:\/\/)?([a-z0-9][a-z0-9\-\.]*[a-z0-9])/im',
+        ];
+
+        foreach ($whoisPatterns as $pattern) {
+            if (preg_match($pattern, $raw, $matches)) {
+                $server = strtolower(trim($matches[1]));
+                if (strpos($server, '.') !== false) {
+                    return $server;
                 }
             }
         }

@@ -1,27 +1,29 @@
 <?php
-// dig.php - Dig Lookup Class
+// DigChecker - DNS record lookups (DNS-over-HTTPS first, native resolver fallback)
 
 namespace WhoisDig\Resolvers;
 
 use Exception;
+use WhoisDig\Utils\TargetValidator;
 
 class DigChecker
 {
     public function lookup($target, $recordType = 'A')
     {
-        $target = sanitizeInput($target);
+        // Underscores are allowed here so service records (_dmarc, _sip._tcp) can be queried.
+        $parsed = TargetValidator::parse($target, true);
 
-        // Check if input is IP or Domain
-        $isIP = filter_var($target, FILTER_VALIDATE_IP);
-        $isValidDomain = isValidDomain($target);
-
-        if (!$isIP && !$isValidDomain) {
+        if ($parsed === null) {
             return [
                 'success' => false,
-                'error' => 'Input tidak valid (Bukan Domain atau IP)',
-                'domain' => $target
+                'error' => 'Invalid input. Enter a domain name (example.com) or an IP address.',
+                'domain' => is_string($target) ? mb_substr(trim($target), 0, 253) : ''
             ];
         }
+
+        $target = $parsed['ascii'];
+        $isIP = $parsed['type'] === 'ip';
+        $recordType = is_string($recordType) ? strtoupper(trim($recordType)) : 'A';
 
 
         // Special Case: PTR lookup on IP address
@@ -30,7 +32,7 @@ class DigChecker
             if (filter_var($target, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
                 return [
                     'success' => false,
-                    'error' => 'IPv6 PTR lookup belum didukung saat ini.',
+                    'error' => 'IPv6 PTR lookups are not supported yet.',
                     'domain' => $target
                 ];
             }
@@ -39,13 +41,12 @@ class DigChecker
             $target = implode('.', array_reverse($octets)) . '.in-addr.arpa';
         }
 
-        $recordType = strtoupper($recordType);
         $validRecords = ['A', 'AAAA', 'MX', 'NS', 'CNAME', 'TXT', 'SOA', 'SRV', 'PTR', 'ANY'];
 
         if (!in_array($recordType, $validRecords)) {
             return [
                 'success' => false,
-                'error' => 'Tipe record tidak valid',
+                'error' => 'Unsupported DNS record type.',
                 'valid_types' => $validRecords
             ];
         }
@@ -123,7 +124,7 @@ class DigChecker
             return $this->parseDohResponse($data, $recordType);
         }
 
-        throw new Exception('Gagal mengambil DNS record via DNS-over-HTTPS' . ($lastError ? ": {$lastError}" : ''));
+        throw new Exception('DNS-over-HTTPS lookup failed' . ($lastError ? ": {$lastError}" : ''));
     }
 
     private function executeNativeDns($domain, $recordType)
@@ -137,7 +138,7 @@ class DigChecker
         $records = @dns_get_record($domain, $typeConst);
 
         if ($records === false) {
-            throw new Exception("Gagal mengambil DNS record");
+            throw new Exception("Native DNS lookup failed");
         }
 
         $results = [];

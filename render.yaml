@@ -3,12 +3,12 @@
 #
 # Render runs the existing Dockerfile unchanged: docker-entrypoint.sh already
 # reads $PORT at runtime, which is exactly what Render injects. No code change
-# is needed to move off Cloud Run.
+# is needed.
 #
-# Deploy: push this file, then Render Dashboard → New → Blueprint → pick repo.
+# Deploy: Render Dashboard → New → Blueprint → pick this repo.
 #
-# ⚠️ Before committing to a host, read MIGRASI.md — WHOISDIG needs outbound
-#    TCP port 43 (raw WHOIS). Hosts that block it degrade the app to RDAP-only.
+# Before choosing a host, read docs/DEPLOYMENT.md — WHOISDIG needs outbound
+#   TCP port 43 (raw WHOIS). Hosts that block it degrade the app to RDAP-only.
 # =============================================================================
 
 services:
@@ -21,7 +21,7 @@ services:
     healthCheckPath: /
     envVars:
       # Restrict to the real origin once a domain is attached; '*' keeps the
-      # public API open, which matches the current Cloud Run behaviour.
+      # public API open.
       - key: WHOISDIG_CORS_ORIGIN
         value: "*"
 

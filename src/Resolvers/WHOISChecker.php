@@ -1,5 +1,5 @@
 <?php
-// whois.php - Legacy Adapter for WHOISDIG Refactored Engine
+// WHOISChecker - public facade for the WHOISDIG lookup engine
 
 namespace WhoisDig\Resolvers;
 
@@ -24,15 +24,16 @@ class WHOISChecker
 
     public function lookup($target, $refresh = false)
     {
-        $target = sanitizeInput($target);
-
         try {
             return $this->service->lookup($target, $refresh);
         } catch (\Exception $e) {
+            if (function_exists('logActivity')) {
+                logActivity('Lookup error: ' . $e->getMessage(), 'ERROR');
+            }
             return [
                 'success' => false,
-                'error' => 'Service error: ' . $e->getMessage(),
-                'domain' => $target
+                'error' => 'The lookup could not be completed. Please try again later.',
+                'domain' => is_string($target) ? mb_substr(trim($target), 0, 253) : ''
             ];
         }
     }
