@@ -6,7 +6,11 @@
 FROM php:8.3-apache AS production
 
 # ── System dependencies & PHP extensions ─────────────────────────────────────
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Build headers are removed afterwards, but the shared libraries the compiled
+# extensions link against (e.g. libicu for intl) are kept: they are found with
+# ldd and marked as manually installed before the purge, as in the official image.
+RUN savedAptMark="$(apt-mark showmanual)" \
+    && apt-get update && apt-get install -y --no-install-recommends \
         libicu-dev \
         libcurl4-openssl-dev \
         libonig-dev \
@@ -14,7 +18,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         intl \
         curl \
         mbstring \
-    && apt-get purge -y --auto-remove libicu-dev libcurl4-openssl-dev libonig-dev \
+    && apt-mark auto '.*' > /dev/null \
+    && apt-mark manual $savedAptMark > /dev/null \
+    && find /usr/local -type f \( -perm /111 -o -name '*.so' \) -exec ldd '{}' ';' 2>/dev/null \
+        | awk '/=>/ { so = $(NF-1); if (index(so, "/usr/local/") == 1) { next }; gsub("^/(usr/)?", "", so); printf "*%s\n", so }' \
+        | sort -u | xargs -r dpkg-query --search 2>/dev/null | awk -F: '!/^diversion / { print $1 }' | sort -u | xargs -r apt-mark manual > /dev/null \
+    && apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false \
+    && php -m | grep -qx intl && php -m | grep -qx mbstring && php -m | grep -qx curl \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
