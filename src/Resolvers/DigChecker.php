@@ -22,33 +22,31 @@ class DigChecker
         }
 
         $target = $parsed['ascii'];
+        $display = $parsed['display'];
         $isIP = $parsed['type'] === 'ip';
         $recordType = is_string($recordType) ? strtoupper(trim($recordType)) : 'A';
 
-
-        // Special Case: PTR lookup on IP address
-        if ($isIP && $recordType === 'PTR') {
-            // Phase 1: IPv6 PTR not yet supported
-            if (filter_var($target, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-                return [
-                    'success' => false,
-                    'error' => 'IPv6 PTR lookups are not supported yet.',
-                    'domain' => $target
-                ];
-            }
-            // IPv4: Convert to in-addr.arpa
-            $octets = explode('.', $target);
-            $target = implode('.', array_reverse($octets)) . '.in-addr.arpa';
-        }
-
         $validRecords = ['A', 'AAAA', 'MX', 'NS', 'CNAME', 'TXT', 'SOA', 'SRV', 'PTR', 'ANY'];
 
-        if (!in_array($recordType, $validRecords)) {
+        if (!in_array($recordType, $validRecords, true)) {
             return [
                 'success' => false,
                 'error' => 'Unsupported DNS record type.',
+                'domain' => $target,
                 'valid_types' => $validRecords
             ];
+        }
+
+        if ($isIP) {
+            // An IP address only has reverse (PTR) records.
+            if ($recordType !== 'PTR') {
+                return [
+                    'success' => false,
+                    'error' => 'An IP address can only be queried with PTR (reverse DNS).',
+                    'domain' => $target
+                ];
+            }
+            $target = self::reverseName($target);
         }
 
         try {
@@ -56,9 +54,12 @@ class DigChecker
             return [
                 'success' => true,
                 'domain' => $target,
+                'display' => $display,
                 'record_type' => $recordType,
-                'results' => $this->parseDigOutput($result),
-                'raw_output' => $result
+                'rcode' => $result['rcode'],
+                'results' => $result['records'],
+                'cname_chain' => $result['cname_chain'],
+                'raw_output' => $result['records']
             ];
         } catch (Exception $e) {
             return [
@@ -69,10 +70,25 @@ class DigChecker
         }
     }
 
+    /**
+     * Reverse-lookup name for an IP: 4.3.2.1.in-addr.arpa or nibble format under ip6.arpa.
+     */
+    public static function reverseName($ip)
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            return implode('.', array_reverse(explode('.', $ip))) . '.in-addr.arpa';
+        }
+
+        $hex = bin2hex(inet_pton($ip));
+        return implode('.', array_reverse(str_split($hex))) . '.ip6.arpa';
+    }
+
     private function executeDig($domain, $recordType)
     {
         try {
             return $this->executeDoh($domain, $recordType);
+        } catch (DnsResponseException $dnsError) {
+            throw $dnsError;
         } catch (Exception $dohError) {
             if (!function_exists('dns_get_record')) {
                 throw $dohError;
@@ -94,6 +110,7 @@ class DigChecker
         ];
 
         $lastError = null;
+        $lastStatus = null;
         foreach ($providers as $url) {
             $ch = curl_init($url);
             curl_setopt($ch, CURLOPT_HTTPHEADER, [
@@ -121,7 +138,19 @@ class DigChecker
                 continue;
             }
 
-            return $this->parseDohResponse($data, $recordType);
+            $status = isset($data['Status']) ? (int) $data['Status'] : 0;
+            if ($status === 0 || $status === 3) {
+                return $this->parseDohResponse($data, $recordType);
+            }
+
+            // SERVFAIL, NOTIMP, REFUSED, ...: another resolver may still answer.
+            $lastStatus = $status;
+            $lastError = self::rcodeName($status);
+            continue;
+        }
+
+        if ($lastStatus !== null) {
+            throw new DnsResponseException(self::rcodeMessage($lastStatus));
         }
 
         throw new Exception('DNS-over-HTTPS lookup failed' . ($lastError ? ": {$lastError}" : ''));
@@ -129,6 +158,10 @@ class DigChecker
 
     private function executeNativeDns($domain, $recordType)
     {
+        if ($recordType === 'ANY') {
+            throw new Exception('DNS-over-HTTPS is unavailable and ANY cannot be queried natively.');
+        }
+
         // BUG-3 FIX: Validate constant exists before using it
         $constName = 'DNS_' . $recordType;
         if (!defined($constName)) {
@@ -173,42 +206,77 @@ class DigChecker
             }
         }
 
-        return empty($results) ? [] : $results;
+        return ['rcode' => null, 'records' => $results, 'cname_chain' => []];
     }
 
     private function parseDohResponse($data, $recordType)
     {
-        $answers = $data['Answer'] ?? [];
-        if (empty($answers) && isset($data['Authority'])) {
-            $answers = $data['Authority'];
-        }
-
-        if (!is_array($answers)) {
-            return [];
-        }
+        $status = isset($data['Status']) ? (int) $data['Status'] : 0;
+        // Only the Answer section answers the question. Authority (e.g. the parent's SOA
+        // on NODATA/NXDOMAIN) is not a record of the queried name.
+        $answers = isset($data['Answer']) && is_array($data['Answer']) ? $data['Answer'] : [];
 
         $expectedType = $this->recordTypeNumber($recordType);
-        $results = [];
+        $records = [];
+        $cnameChain = [];
 
         foreach ($answers as $answer) {
-            if (!isset($answer['type'], $answer['data'])) {
+            if (!is_array($answer) || !isset($answer['type'], $answer['data'])) {
                 continue;
             }
 
             $type = (int) $answer['type'];
-            if ($recordType !== 'ANY' && $expectedType !== null && $type !== $expectedType && $type !== 5) {
-                continue;
-            }
-
-            $value = trim($answer['data']);
+            $value = trim((string) $answer['data']);
             if ($type === 16 && $value !== '' && $value[0] !== '"') {
                 $value = '"' . $value . '"';
             }
 
-            $results[] = $value;
+            if ($recordType === 'ANY') {
+                $records[] = $this->recordTypeName($type) . ' ' . $value;
+            } elseif ($type === $expectedType) {
+                $records[] = $value;
+            } elseif ($type === 5) {
+                // Alias followed by the resolver on the way to the requested type
+                $cnameChain[] = $value;
+            }
         }
 
-        return array_values(array_unique($results));
+        return [
+            'rcode' => self::rcodeName($status),
+            'records' => array_values(array_unique($records)),
+            'cname_chain' => array_values(array_unique($cnameChain)),
+        ];
+    }
+
+    private function recordTypeName($type)
+    {
+        $name = array_search($type, [
+            'A' => 1, 'NS' => 2, 'CNAME' => 5, 'SOA' => 6, 'PTR' => 12, 'HINFO' => 13, 'MX' => 15,
+            'TXT' => 16, 'AAAA' => 28, 'SRV' => 33, 'DS' => 43, 'RRSIG' => 46, 'DNSKEY' => 48,
+            'HTTPS' => 65, 'CAA' => 257,
+        ], true);
+
+        return $name !== false ? $name : 'TYPE' . $type;
+    }
+
+    public static function rcodeName($status)
+    {
+        $names = [0 => 'NOERROR', 1 => 'FORMERR', 2 => 'SERVFAIL', 3 => 'NXDOMAIN', 4 => 'NOTIMP', 5 => 'REFUSED'];
+        return $names[$status] ?? 'RCODE' . (int) $status;
+    }
+
+    private static function rcodeMessage($status)
+    {
+        switch ($status) {
+            case 2:
+                return 'DNS server failure (SERVFAIL): the domain\'s name servers or DNSSEC are broken.';
+            case 4:
+                return 'The resolvers do not support this query (NOTIMP).';
+            case 5:
+                return 'The query was refused by the resolvers (REFUSED).';
+            default:
+                return 'DNS lookup failed (' . self::rcodeName($status) . ').';
+        }
     }
 
     private function recordTypeNumber($recordType)
@@ -228,13 +296,12 @@ class DigChecker
 
         return $types[$recordType] ?? null;
     }
+}
 
-    private function parseDigOutput($output)
-    {
-        // This method is no longer needed but kept for interface compatibility if called elsewhere, 
-        // passing through the array if it's already an array.
-        if (is_array($output))
-            return $output;
-        return [];
-    }
+/**
+ * A resolver gave a definite error answer (SERVFAIL, NOTIMP, REFUSED): report it
+ * instead of falling back to the native resolver.
+ */
+class DnsResponseException extends Exception
+{
 }

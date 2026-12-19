@@ -92,28 +92,54 @@ document.querySelectorAll('.dig-type-btn').forEach(btn => {
 // ===========================
 // INPUT PARSING
 // ===========================
+// Unicode letters are allowed so IDNs (bücher.de) are read whole; the server converts them to punycode.
+const DOMAIN_LABEL = '[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}\\p{M}_-]{0,61}[\\p{L}\\p{N}\\p{M}_])?';
+const DOMAIN_REGEX = new RegExp(
+    `(?<![\\p{L}\\p{N}\\p{M}_.-])(?:${DOMAIN_LABEL}\\.)+(?:\\p{L}[\\p{L}\\p{M}]+|xn--[a-z0-9-]+)(?![\\p{L}\\p{N}\\p{M}_-])`,
+    'iu'
+);
+const IPV4_OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+const IPV4_REGEX = new RegExp(`(?<![\\d.])(?:${IPV4_OCTET}\\.){3}${IPV4_OCTET}(?![\\d.])`);
+
+// Returns the IPv6 address in a token ("2001:db8::1", "[2001:db8::1]:443"), or null.
+function parseIPv6(token) {
+    const bracketed = token.match(/^\[([0-9a-f:.]+)\](?::\d+)?$/i);
+    const candidate = bracketed ? bracketed[1] : token;
+    if (!/^[0-9a-f:.]+$/i.test(candidate) || (candidate.match(/:/g) || []).length < 2) return null;
+    try {
+        new URL(`http://[${candidate}]/`);
+        return candidate.toLowerCase();
+    } catch (e) {
+        return null;
+    }
+}
+
 function extractDomains(text) {
-    const domainRegex = /\b([a-zA-Z0-9_]([a-zA-Z0-9\-_]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b/i;
-    const ipRegex = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
     const domains = new Set(), ips = new Set();
 
+    const process = token => {
+        const t = token.trim();
+        if (!t) return;
+        const v6 = parseIPv6(t);
+        if (v6) { ips.add(v6); return; }
+        const ipM = t.match(IPV4_REGEX);
+        if (ipM) { ips.add(ipM[0]); return; }
+        const dM = t.match(DOMAIN_REGEX);
+        if (dM) domains.add(dM[0].toLowerCase());
+    };
+
     text.split(/\n/).forEach(line => {
-        let l = line.trim();
+        const l = line.trim();
         if (!l) return;
 
-        const process = token => {
-            const t = token.trim();
-            if (!t) return;
-            const ipM = t.match(ipRegex);
-            if (ipM) { ips.add(ipM[0]); return; }
-            const dM = t.match(domainRegex);
-            if (dM) domains.add(dM[0].toLowerCase());
-        };
+        // IPv6 addresses contain colons, so check for them before the "key: value" handling below.
+        const tokens = l.split(/[\s,]+/);
+        if (tokens.some(parseIPv6)) { tokens.forEach(process); return; }
 
         if (l.includes(':')) {
             const parts = l.split(':');
             const key = parts[0].trim();
-            if (ipRegex.test(key) || domainRegex.test(key)) { process(key); return; }
+            if (IPV4_REGEX.test(key) || DOMAIN_REGEX.test(key)) { process(key); return; }
             parts.slice(1).join(':').split(',').forEach(process);
             return;
         }
@@ -162,7 +188,21 @@ async function processDomains() {
     let targets;
 
     if (currentMode === 'dig') {
-        targets = selectedDigRecord === 'PTR' ? data.ips : data.domains;
+        // PTR works on IP addresses only; every other record type on domain names only.
+        const isPtr = selectedDigRecord === 'PTR';
+        targets = isPtr ? data.ips : data.domains;
+        const skipped = isPtr ? data.domains.length : data.ips.length;
+        if (targets.length === 0) {
+            showToast(isPtr
+                ? 'PTR needs an IP address, e.g. 8.8.8.8'
+                : `${selectedDigRecord} needs a domain name. Use PTR for IP addresses`, 'error');
+            return;
+        }
+        if (skipped > 0) {
+            showToast(isPtr
+                ? `Skipped ${skipped} domain(s): PTR only takes IP addresses`
+                : `Skipped ${skipped} IP address(es): use PTR for those`);
+        }
     } else {
         targets = data.all;
     }
@@ -783,16 +823,24 @@ function createDigCard(data) {
     };
     const color = colorMap[data.record_type] || 'text-slate-300';
 
-    const records = data.results && data.results.length > 0
+    const recordType = escapeHtml(data.record_type);
+    // IDNs: show the name as typed, with the punycode or reverse name that was queried next to it
+    const title = data.display || data.domain;
+    const subtitle = data.display && data.display !== data.domain ? data.domain : '';
+    const chain = (data.cname_chain || []).map(c => `<div class="text-[11px] font-mono text-purple-400/80 px-3 break-all">via CNAME ${escapeHtml(c)}</div>`).join('');
+    const emptyText = data.rcode === 'NXDOMAIN'
+        ? 'Domain does not exist (NXDOMAIN)'
+        : `No ${recordType} records found`;
+    const records = chain + (data.results && data.results.length > 0
         ? data.results.map(r => `<div class="text-[11px] font-mono bg-black/30 px-3 py-2 rounded-lg text-slate-300 border border-white/5 flex items-start gap-2"><i class="ph-bold ph-arrow-elbow-down-right ${color} opacity-60 mt-0.5 flex-shrink-0"></i><span class="break-all">${escapeHtml(r)}</span></div>`).join('')
-        : '<div class="text-xs text-slate-500 italic">No records found</div>';
+        : `<div class="text-xs text-slate-500 italic">${emptyText}</div>`);
 
     div.innerHTML = `
         <div class="p-4 md:p-5">
             <div class="flex justify-between items-center mb-3">
                 <div class="flex items-center gap-2.5">
-                    <span class="text-[11px] font-bold px-2.5 py-1 rounded-lg ${color} bg-current/10 border border-current/20" style="background: currentColor; -webkit-background-clip: unset; background-clip: unset; background: ${color.replace('text-', '').includes('blue') ? 'rgba(59,130,246,0.12)' : color.replace('text-', '').includes('emerald') ? 'rgba(16,185,129,0.12)' : color.replace('text-', '').includes('pink') ? 'rgba(236,72,153,0.12)' : color.replace('text-', '').includes('purple') ? 'rgba(168,85,247,0.12)' : color.replace('text-', '').includes('orange') ? 'rgba(249,115,22,0.12)' : 'rgba(148,163,184,0.12)'}; border-color: ${color.replace('text-', '').includes('blue') ? 'rgba(59,130,246,0.2)' : 'rgba(255,255,255,0.1)'}">${data.record_type}</span>
-                    <h3 class="font-display font-bold text-white text-base">${escapeHtml(data.domain)}</h3>
+                    <span class="text-[11px] font-bold px-2.5 py-1 rounded-lg ${color} bg-current/10 border border-current/20" style="background: currentColor; -webkit-background-clip: unset; background-clip: unset; background: ${color.replace('text-', '').includes('blue') ? 'rgba(59,130,246,0.12)' : color.replace('text-', '').includes('emerald') ? 'rgba(16,185,129,0.12)' : color.replace('text-', '').includes('pink') ? 'rgba(236,72,153,0.12)' : color.replace('text-', '').includes('purple') ? 'rgba(168,85,247,0.12)' : color.replace('text-', '').includes('orange') ? 'rgba(249,115,22,0.12)' : 'rgba(148,163,184,0.12)'}; border-color: ${color.replace('text-', '').includes('blue') ? 'rgba(59,130,246,0.2)' : 'rgba(255,255,255,0.1)'}">${recordType}</span>
+                    <h3 class="font-display font-bold text-white text-base break-all">${escapeHtml(title)}${subtitle ? ` <span class="text-[11px] font-mono font-normal text-slate-500">${escapeHtml(subtitle)}</span>` : ''}</h3>
                 </div>
                 <button data-copy-value="${escapeHtml(data.domain)}" class="copy-btn p-1.5 rounded-lg hover:bg-white/10 text-slate-500 hover:text-white transition-colors" title="Copy">
                     <i class="ph-bold ph-copy text-sm"></i>

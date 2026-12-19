@@ -5,6 +5,22 @@ All notable changes to WHOISDIG are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] — 2026-12-19
+
+### Fixed
+- Docker image: the `intl` extension failed to load because purging `libicu-dev` also removed the ICU runtime library. Runtime libraries of compiled extensions are now kept, and the build fails if `intl`, `curl` or `mbstring` is missing. Internationalized domains (`bücher.de`) work again in WHOIS and DNS Dig.
+- DNS Dig reports the DNS response code: a name that does not exist shows `NXDOMAIN`, and `SERVFAIL`/`REFUSED` answers are shown as errors instead of an empty "No records found".
+- DNS Dig no longer shows the parent zone's SOA from the Authority section as if it were an answer.
+- CNAME targets met on the way to the requested type are listed separately (`via CNAME ...`) instead of being mixed into A/AAAA results.
+- `ANY` queries fall back to the next DNS-over-HTTPS resolver when one does not support them (RFC 8482); each answer is labelled with its record type.
+- IPv6 PTR lookups are supported (`ip6.arpa`).
+- An IP address queried with a type other than PTR returns a clear error instead of an empty result.
+- Unsupported record type errors include the queried domain.
+- Frontend: internationalized domains are read whole (`bücher.de` was read as `cher.de`), IPv6 addresses are recognised, invalid IPv4 such as `999.999.999.999` is ignored, and Dig shows a message instead of doing nothing when no input fits the selected record type.
+- Dig cards show the name as typed next to the punycode or reverse name that was queried.
+
+---
+
 ## [2.2.0] — 2026-12-18
 
 ### Security
