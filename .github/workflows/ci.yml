@@ -52,3 +52,6 @@ jobs:
           done
           curl -fsS -o /dev/null -w "index: %{http_code}\n" http://127.0.0.1:8080/
           curl -fsS "http://127.0.0.1:8080/api.php?action=whois-single&domain=not-a-domain" | grep -q '"success":false'
+          # intl must be loaded, and IDNs must convert to punycode inside the image
+          docker exec whoisdig php -m | grep -qx intl
+          docker exec whoisdig php -r 'require "/app/config/app.php"; $t = WhoisDig\Utils\TargetValidator::parse("bücher.de"); exit(($t && $t["ascii"] === "xn--bcher-kva.de") ? 0 : 1);'
